@@ -15,6 +15,7 @@ executable('koi-compositor',
   dependencies: [
     dependency('gtk+-3.0'),
     dependency('libwnck-3.0'),
+    dependency('x11'),
   ],
   c_args: [
     # GObject signal callbacks often ignore some of their arguments.

@@ -15,7 +15,7 @@ meson install -C build
 Debian 13 package names. All at once:
 
 ```sh
-sudo apt install meson ninja-build pkgconf gcc libgtk-3-dev libwnck-3-dev picom xfconf
+sudo apt install meson ninja-build pkgconf gcc libgtk-3-dev libwnck-3-dev libx11-dev picom xfconf
 ```
 
 To build:
@@ -27,6 +27,7 @@ To build:
 | `gcc` | the C compiler |
 | `libgtk-3-dev` | GTK 3, the toolkit of the settings window (`gtk+-3.0`) |
 | `libwnck-3-dev` | `libwnck-3.0`: lists open windows' classes for the per-app rules ("Add App") |
+| `libx11-dev` | `x11`: makes picom see the properties of windows already open when it starts (a picom 12.5 bug) |
 
 To run:
 
@@ -48,7 +49,7 @@ koi-compositor            the settings window
 koi-compositor enable     start now and with every session
 koi-compositor disable    stop now and don't start with the session
 koi-compositor start      write the config and start picom (or reload it)
-koi-compositor apply      write the config; reload picom if it runs
+koi-compositor apply      write the config; reload picom if it runs and the config changed
 koi-compositor stop       stop picom
 koi-compositor status     what runs, and where the files are
 koi-compositor config     print the picom.conf it writes
@@ -80,8 +81,8 @@ koi-compositor config     print the picom.conf it writes
 Turning it on switches off xfwm4's own compositor, stops Shopno's
 `shopno-picom.service` and any other picom, and hides the `picom.desktop`
 and `shopno-picom.desktop` autostart entries (a `Hidden=true` copy in
-`~/.config/autostart`). Rounded corners are not managed (yet): picom's
-`corner-radius` stays 0.
+`~/.config/autostart`). picom's `corner-radius` stays 0, except for the
+corner rules below.
 
 ## Every toolkit
 
@@ -95,6 +96,17 @@ The user picks effects; `src/config.c` decides which windows get them
   and Xfce all set it); translucent ones (Kvantum, Nami) get blur.
 - Panels: blur, no shadow. Desktop, drag icons, fullscreen: nothing, and
   fullscreen windows unredirect (games, video).
+- Corners: if the xfwm4 theme has a `picom-rules.conf` (Nami writes
+  one), its rules come in as they are: windows, menus, tooltips and
+  notifications rounded, antialiased, to the theme's radii. Nami sees
+  koi-compositor's picom running and draws its frames uncut for it (and
+  1-bit cut again when it stops), and runs `koi-compositor apply` when
+  the radius changes. Other themes: only windows that ask for no
+  window-manager frame (`_MOTIF_WM_HINTS` decorations = 0: Zen and
+  Firefox with their own title bar, Electron and Tauri apps) are
+  rounded, to the GTK theme's `decoration` radius. Never maximized or
+  fullscreen windows, nor GTK client-side decorated ones (GTK rounds
+  them).
 - Koi windows that want to look frosted (koi-launcher) set two
   properties on themselves: `_KOI_EFFECTS` = 1 (blur and shadow, the
   Blur → Launcher switch) and `_KOI_CORNER_RADIUS` = their frame's radius
@@ -111,6 +123,15 @@ The user picks effects; `src/config.c` decides which windows get them
 | `src/settings.c` | `settings.ini` |
 | `src/config.c` | settings → `picom.conf` |
 | `src/picom.c` | start, reload (SIGUSR1), stop, take over, autostart |
+
+picom 12.5 bugs worked around in `src/picom.c`: a reload (SIGUSR1)
+sometimes crashes it at once (then it's started again; so reloads happen
+only when the config changed, one `koi-compositor` at a time, under a
+lock in `$XDG_RUNTIME_DIR`), and it ignores
+the client-window properties its rules read (`NAME@`) on windows that
+were open before it started or reloaded, so after each start and reload
+those properties get a no-op change (empty append) to make picom read
+them.
 | `src/window.c` | the settings window |
 
 ## Testing in Xephyr

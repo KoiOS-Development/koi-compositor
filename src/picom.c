@@ -1,4 +1,5 @@
-/* Running picom: start, reload (SIGUSR1 re-reads the config), stop, and
+/* Running picom: start, reload (SIGUSR1 re-reads the config; restarted
+ * if that crashes it), stop, and
  * the autostart entry that makes it start with the session.
  *
  * koi-compositor replaces every other compositor setup:
@@ -10,12 +11,16 @@
  * Ours is the picom whose pid is in $XDG_RUNTIME_DIR/koi-compositor.pid
  * (picom writes it, from write-pid-path in our config). */
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include "koi-compositor.h"
@@ -40,14 +45,21 @@ is_enabled (void)
     return on;
 }
 
+/* A live picom: a crashed one the settings window hasn't reaped yet is
+ * a zombie ("Z" after the name in /proc/PID/stat) still named picom. */
 static gboolean
 is_picom (gint pid)
 {
-    gchar *path = g_strdup_printf ("/proc/%d/comm", pid);
-    gchar *comm = NULL;
-    gboolean yes = g_file_get_contents (path, &comm, NULL, NULL)
-                   && strcmp (g_strstrip (comm), "picom") == 0;
-    g_free (comm);
+    gchar *path = g_strdup_printf ("/proc/%d/stat", pid);
+    gchar *stat = NULL;
+    gboolean yes = FALSE;
+    if (g_file_get_contents (path, &stat, NULL, NULL)) {
+        const gchar *open = strchr (stat, '(');
+        const gchar *close = strrchr (stat, ')');
+        yes = open != NULL && close != NULL && close - open - 1 == 5
+              && strncmp (open + 1, "picom", 5) == 0 && strncmp (close, ") Z", 3) != 0;
+    }
+    g_free (stat);
     g_free (path);
     return yes;
 }
@@ -138,23 +150,113 @@ new_session (gpointer unused)
     setsid ();
 }
 
+static int
+ignore_x_error (Display *display, XErrorEvent *event)
+{
+    return 0;
+}
+
+/* picom 12.5 doesn't see the client-window properties its rules read
+ * (RULE_PROPERTIES) on windows that were already open when it started or
+ * reloaded, only once they change. So "change" them: append nothing to
+ * each, on every managed window. The value stays; picom (and the window
+ * manager) get a PropertyNotify. Waits a moment first, for picom to have
+ * listed the windows. */
+static void
+refresh_rule_properties (void)
+{
+    g_usleep (500000);
+    Display *d = XOpenDisplay (NULL);
+    if (d == NULL)
+        return;
+    /* Windows can close meanwhile (BadWindow). */
+    XErrorHandler old = XSetErrorHandler (ignore_x_error);
+    Atom type;
+    int format;
+    unsigned long count, after;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty (d, DefaultRootWindow (d), XInternAtom (d, "_NET_CLIENT_LIST", False),
+                            0, 4096, False, XA_WINDOW, &type, &format, &count, &after, &data) == Success
+        && type == XA_WINDOW && format == 32) {
+        Window *windows = (Window *) data;
+        for (const gchar *const *name = RULE_PROPERTIES; *name != NULL; name++) {
+            Atom atom = XInternAtom (d, *name, False);
+            for (unsigned long i = 0; i < count; i++) {
+                Atom ptype;
+                int pformat;
+                unsigned long pcount, pafter;
+                unsigned char *value = NULL;
+                if (XGetWindowProperty (d, windows[i], atom, 0, 0, False, AnyPropertyType,
+                                        &ptype, &pformat, &pcount, &pafter, &value) == Success
+                    && ptype != None)
+                    XChangeProperty (d, windows[i], atom, ptype, pformat, PropModeAppend,
+                                     (const unsigned char *) "", 0);
+                if (value != NULL)
+                    XFree (value);
+            }
+        }
+    }
+    if (data != NULL)
+        XFree (data);
+    XSync (d, False);
+    XSetErrorHandler (old);
+    XCloseDisplay (d);
+}
+
 static void
 reap (GPid pid, gint status, gpointer unused)
 {
     g_spawn_close_pid (pid);
 }
 
+static gboolean start_or_reload_locked (Settings *s, GError **error);
+
 /* Writes the config and starts picom, or makes the running one re-read
- * it. Fails with picom's last log lines if it doesn't come up. */
+ * it (only if the config changed: every reload risks a crash, below).
+ * Fails with picom's last log lines if it doesn't come up. One at a
+ * time: two at once (Nami runs `koi-compositor apply` on theme changes)
+ * would each start a picom when a reload crashed. */
 gboolean
 start_or_reload (Settings *s, GError **error)
 {
-    if (!write_config (s, error))
+    gchar *path = g_build_filename (g_get_user_runtime_dir (), "koi-compositor.lock", NULL);
+    int fd = open (path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    g_free (path);
+    if (fd >= 0)
+        flock (fd, LOCK_EX);
+    gboolean ok = start_or_reload_locked (s, error);
+    if (fd >= 0)
+        close (fd);
+    return ok;
+}
+
+/* apply: reload picom if it runs, else only write the config. */
+gboolean
+apply_config (Settings *s, GError **error)
+{
+    return running_pid () > 0 ? start_or_reload (s, error) : write_config (s, error);
+}
+
+static gboolean
+start_or_reload_locked (Settings *s, GError **error)
+{
+    gboolean changed = TRUE;
+    if (!write_config_changed (s, &changed, error))
         return FALSE;
     gint pid = running_pid ();
-    if (pid > 0) {
-        kill (pid, SIGUSR1);
+    if (pid > 0 && !changed)
         return TRUE;
+    if (pid > 0) {
+        /* picom 12.5 sometimes crashes on SIGUSR1, right away (within
+         * 50 ms): give it half a second, and start a new one if it died. */
+        kill (pid, SIGUSR1);
+        for (gint i = 0; i < 10 && is_picom (pid); i++)
+            g_usleep (50000);
+        if (is_picom (pid)) {
+            refresh_rule_properties ();
+            return TRUE;
+        }
+        g_message ("picom (pid %d) died on reload; starting it again", pid);
     }
     take_over ();
 
@@ -192,8 +294,10 @@ start_or_reload (Settings *s, GError **error)
     }
     g_free (pidfile);
     g_free (config);
-    if (up)
+    if (up) {
+        refresh_rule_properties ();
         return TRUE;
+    }
 
     gchar *log = log_path ();
     gchar *tail = log_tail (8);

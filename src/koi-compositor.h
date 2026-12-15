@@ -58,13 +58,17 @@ gchar *pid_path (void);
 gchar *config_path (void);
 gchar *log_path (void);
 gchar *build_config (Settings *s);
+/* The client-window properties ("NAME@") the rules read; NULL-terminated. */
+extern const gchar *const RULE_PROPERTIES[];
 gboolean write_config (Settings *s, GError **error);
+gboolean write_config_changed (Settings *s, gboolean *changed, GError **error);
 
 /* ---- picom.c: running picom, autostart ---- */
 
 gboolean is_enabled (void);
 gint running_pid (void);
 gboolean start_or_reload (Settings *s, GError **error);
+gboolean apply_config (Settings *s, GError **error);
 void stop_picom (void);
 gboolean set_enabled (gboolean on, GError **error);
 gchar *log_tail (gint lines);

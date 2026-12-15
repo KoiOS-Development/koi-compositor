@@ -2,7 +2,7 @@
  *
  *   koi-compositor            the settings window
  *   koi-compositor start      write the config and start picom (or reload it)
- *   koi-compositor apply      write the config; reload picom if it runs
+ *   koi-compositor apply      write the config; reload picom if it runs and the config changed
  *   koi-compositor stop       stop picom
  *   koi-compositor enable     start now and with every session
  *   koi-compositor disable    stop now and no longer start
@@ -20,7 +20,7 @@ static const gchar *USAGE =
     "\n"
     "Commands:\n"
     "  start     write the config and start picom (reloads it if running)\n"
-    "  apply     write the config; reload picom if it's running\n"
+    "  apply     write the config; reload picom if it runs and it changed\n"
     "  stop      stop picom\n"
     "  enable    start now and with every session\n"
     "  disable   stop now and don't start with the session\n"
@@ -35,12 +35,11 @@ command (const gchar *cmd, Settings *s, GError **error)
             return 1;
         g_print ("picom is running (pid %d)\n", running_pid ());
     } else if (strcmp (cmd, "apply") == 0) {
-        if (!write_config (s, error))
+        gboolean running = running_pid () > 0;
+        if (!apply_config (s, error))
             return 1;
-        if (running_pid () > 0) {
-            if (!start_or_reload (s, error))
-                return 1;
-            g_print ("reloaded picom\n");
+        if (running) {
+            g_print ("picom has the config\n");
         } else {
             gchar *path = config_path ();
             g_print ("wrote %s (picom isn't running)\n", path);

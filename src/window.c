@@ -162,8 +162,7 @@ apply_now (gpointer data)
     Win *w = data;
     w->apply_timer = 0;
     GError *error = NULL;
-    if (settings_save (w->settings, &error) && write_config (w->settings, &error)
-        && (running_pid () <= 0 || start_or_reload (w->settings, &error))) {
+    if (settings_save (w->settings, &error) && apply_config (w->settings, &error)) {
         gtk_widget_hide (w->error_bar);
     } else {
         show_error (w, error->message);
@@ -599,8 +598,7 @@ win_destroyed (GtkWidget *window, Win *w)
          * show an error in). */
         g_source_remove (w->apply_timer);
         GError *error = NULL;
-        if (!settings_save (w->settings, &error) || !write_config (w->settings, &error)
-            || (running_pid () > 0 && !start_or_reload (w->settings, &error))) {
+        if (!settings_save (w->settings, &error) || !apply_config (w->settings, &error)) {
             g_warning ("%s", error->message);
             g_error_free (error);
         }

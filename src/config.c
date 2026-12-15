@@ -13,6 +13,13 @@
  *  - Panels and docks: blur only, a shadow would fall on the windows.
  *  - The desktop, drag icons and fullscreen windows: no effects, and a
  *    fullscreen window (game, video) unredirects for speed.
+ *  - Corners: a window theme that ships a picom-rules.conf (Nami) gives
+ *    its own rules: windows, menus, tooltips and notifications rounded
+ *    antialiased to its radii (Nami then draws its xfwm4 frames uncut).
+ *    Otherwise only windows that ask the window manager for no frame
+ *    (_MOTIF_WM_HINTS decorations = 0: Zen and Firefox with their own
+ *    title bar, Electron and Tauri apps) are rounded, with the GTK
+ *    theme's window radius (`decoration`), unless maximized.
  *  - Koi windows that want to look frosted (koi-launcher) set
  *    _KOI_EFFECTS = 1 and _KOI_CORNER_RADIUS = their frame's radius:
  *    blur and shadow, rounded to match. The radius comes from the window
@@ -23,6 +30,7 @@
  * come after the general ones, and the user's app rules come last. */
 #include <string.h>
 #include <glib/gstdio.h>
+#include <gtk/gtk.h>
 #include "koi-compositor.h"
 
 #define NORMAL "(window_type = 'normal' || window_type = 'dialog' || window_type = 'utility' || window_type = 'toolbar' || window_type = 'splash')"
@@ -32,6 +40,10 @@
 #define MAX_KOI_RADIUS 32
 
 #define B(v) ((v) ? "true" : "false")
+
+const gchar *const RULE_PROPERTIES[] = {
+    "_MOTIF_WM_HINTS", "_GTK_FRAME_EXTENTS", "_NET_WM_STATE", "_KOI_EFFECTS", "_KOI_CORNER_RADIUS", NULL
+};
 
 gchar *
 pid_path (void)
@@ -109,6 +121,87 @@ class_match (const gchar *window_class)
     gchar *m = g_strdup_printf ("class_g = '%s' || class_i = '%s'", c->str, c->str);
     g_string_free (c, TRUE);
     return m;
+}
+
+/* The theme the user picked: xfconf first, so a theme just chosen counts
+ * before xfsettingsd has announced it; else GTK's. NULL if neither. */
+static gchar *
+gtk_theme_name (void)
+{
+    const gchar *argv[] = { "xfconf-query", "-c", "xsettings", "-p", "/Net/ThemeName", NULL };
+    gchar *out = NULL;
+    gint status = 0;
+    if (g_spawn_sync (NULL, (gchar **) argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+                      NULL, NULL, &out, NULL, &status, NULL)
+        && g_spawn_check_wait_status (status, NULL) && g_strstrip (out)[0] != '\0')
+        return out;
+    g_free (out);
+    gchar *name = NULL;
+    g_object_get (gtk_settings_get_default (), "gtk-theme-name", &name, NULL);
+    return name;
+}
+
+/* The theme's window corner radius: that of a client-side-decorated
+ * window's `decoration`, the corners GTK draws itself. 0 without a
+ * display (then nothing is rounded). */
+static gint
+theme_radius (void)
+{
+    /* Only styles are read: no accessibility bus (and its warning). */
+    g_setenv ("NO_AT_BRIDGE", "1", FALSE);
+    if (!gtk_init_check (NULL, NULL))
+        return 0;
+    gchar *name = gtk_theme_name ();
+    if (name != NULL)
+        g_object_set (gtk_settings_get_default (), "gtk-theme-name", name, NULL);
+    g_free (name);
+
+    GtkWidgetPath *path = gtk_widget_path_new ();
+    gtk_widget_path_append_type (path, GTK_TYPE_WINDOW);
+    gtk_widget_path_iter_set_object_name (path, 0, "window");
+    gtk_widget_path_iter_add_class (path, 0, "csd");
+    gtk_widget_path_iter_add_class (path, 0, "background");
+    gtk_widget_path_append_type (path, G_TYPE_NONE);
+    gtk_widget_path_iter_set_object_name (path, 1, "decoration");
+    GtkStyleContext *ctx = gtk_style_context_new ();
+    gtk_style_context_set_path (ctx, path);
+    gint radius = 0;
+    gtk_style_context_get (ctx, GTK_STATE_FLAG_NORMAL, GTK_STYLE_PROPERTY_BORDER_RADIUS, &radius, NULL);
+    g_object_unref (ctx);
+    gtk_widget_path_unref (path);
+    return CLAMP (radius, 0, MAX_KOI_RADIUS);
+}
+
+/* The window frames' theme (xfwm4) picom-rules.conf: corner rules the
+ * theme writes for its own radii (Nami does), or NULL. */
+static gchar *
+theme_picom_rules (void)
+{
+    const gchar *argv[] = { "xfconf-query", "-c", "xfwm4", "-p", "/general/theme", NULL };
+    gchar *name = NULL;
+    gint status = 0;
+    if (!g_spawn_sync (NULL, (gchar **) argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+                       NULL, NULL, &name, NULL, &status, NULL)
+        || !g_spawn_check_wait_status (status, NULL) || g_strstrip (name)[0] == '\0'
+        || strchr (name, '/') != NULL) {
+        g_free (name);
+        return NULL;
+    }
+    GPtrArray *dirs = g_ptr_array_new_with_free_func (g_free);
+    g_ptr_array_add (dirs, g_build_filename (g_get_user_data_dir (), "themes", NULL));
+    g_ptr_array_add (dirs, g_build_filename (g_get_home_dir (), ".themes", NULL));
+    for (const gchar *const *d = g_get_system_data_dirs (); *d != NULL; d++)
+        g_ptr_array_add (dirs, g_build_filename (*d, "themes", NULL));
+    gchar *rules = NULL;
+    for (guint i = 0; i < dirs->len && rules == NULL; i++) {
+        gchar *path = g_build_filename (g_ptr_array_index (dirs, i), name, "picom-rules.conf", NULL);
+        if (!g_file_get_contents (path, &rules, NULL, NULL))
+            rules = NULL;
+        g_free (path);
+    }
+    g_ptr_array_unref (dirs);
+    g_free (name);
+    return rules;
 }
 
 gchar *
@@ -195,6 +288,20 @@ build_config (Settings *s)
            B (s->blur && s->blur_panel));
     rule (b, "window_type = 'desktop'", "shadow = false; blur-background = false; fade = false;");
     rule (b, "window_type = 'dnd'", "shadow = false; blur-background = false;");
+    gchar *theme_rules = theme_picom_rules ();
+    if (theme_rules != NULL && theme_rules[0] != '\0') {
+        g_string_append (b, "  # the window theme's corners (its picom-rules.conf)\n");
+        g_string_append (b, theme_rules);
+        if (!g_str_has_suffix (theme_rules, "\n"))
+            g_string_append_c (b, '\n');
+    } else {
+        gint radius = theme_radius ();
+        if (radius > 0)
+            rulef (b, NORMAL " && _MOTIF_WM_HINTS@[2] = 0 && !_GTK_FRAME_EXTENTS@"
+                   " && !(_NET_WM_STATE@[*] *= \"MAXIMIZED\") && !fullscreen",
+                   "corner-radius = %d;", radius);
+    }
+    g_free (theme_rules);
     rule (b, "_GTK_FRAME_EXTENTS@", "shadow = false; blur-background = false;");
     rule (b, "class_g = 'firefox' && argb", "shadow = false;");
     rulef (b, "_KOI_EFFECTS@ = 1", "shadow = %s; blur-background = %s; full-shadow = false;",
@@ -225,21 +332,33 @@ build_config (Settings *s)
     return g_string_free (b, FALSE);
 }
 
+/* Writes picom.conf; *changed (if given): its text differs from before. */
 gboolean
-write_config (Settings *s, GError **error)
+write_config_changed (Settings *s, gboolean *changed, GError **error)
 {
     gchar *dir = settings_dir ();
     gchar *log = log_path ();
     gchar *log_dir = g_path_get_dirname (log);
     gchar *path = config_path ();
     gchar *text = build_config (s);
+    gchar *old = NULL;
+    gboolean same = g_file_get_contents (path, &old, NULL, NULL) && strcmp (old, text) == 0;
+    g_free (old);
+    if (changed != NULL)
+        *changed = !same;
     g_mkdir_with_parents (dir, 0755);
     g_mkdir_with_parents (log_dir, 0755);
-    gboolean ok = g_file_set_contents (path, text, -1, error);
+    gboolean ok = same || g_file_set_contents (path, text, -1, error);
     g_free (text);
     g_free (path);
     g_free (log_dir);
     g_free (log);
     g_free (dir);
     return ok;
+}
+
+gboolean
+write_config (Settings *s, GError **error)
+{
+    return write_config_changed (s, NULL, error);
 }
