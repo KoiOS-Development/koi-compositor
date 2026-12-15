@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Compositor
+GenericName=Window Effects
+Comment=Shadows, blur, transparency and fading for every window
+Exec=koi-compositor
+Icon=preferences-desktop-effects
+Terminal=false
+StartupNotify=true
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=picom;compositor;shadow;blur;transparency;opacity;fade;effects;
