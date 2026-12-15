@@ -2,7 +2,7 @@
 
 Koi OS's compositor settings: shadows, blur, transparency and fading for
 every window, done by [picom](https://github.com/yshui/picom) (12+). A
-settings window ("Compositor" in Settings) and a command. Vala, GTK 3,
+settings window ("Compositor" in Settings) and a command. C, GTK 3,
 libwnck, meson.
 
 ```sh
@@ -15,17 +15,16 @@ meson install -C build
 Debian 13 package names. All at once:
 
 ```sh
-sudo apt install valac meson ninja-build pkgconf gcc libgtk-3-dev libwnck-3-dev picom xfconf
+sudo apt install meson ninja-build pkgconf gcc libgtk-3-dev libwnck-3-dev picom xfconf
 ```
 
 To build:
 
 | Package | Why |
 | --- | --- |
-| `valac` | the Vala compiler (also brings the `posix` binding) |
 | `meson`, `ninja-build` | the build system and the tool it runs |
 | `pkgconf` | meson finds the libraries below through it |
-| `gcc` | compiles the C that valac writes |
+| `gcc` | the C compiler |
 | `libgtk-3-dev` | GTK 3, the toolkit of the settings window (`gtk+-3.0`) |
 | `libwnck-3-dev` | `libwnck-3.0`: lists open windows' classes for the per-app rules ("Add App") |
 
@@ -86,7 +85,7 @@ and `shopno-picom.desktop` autostart entries (a `Hidden=true` copy in
 
 ## Every toolkit
 
-The user picks effects; `src/config.vala` decides which windows get them
+The user picks effects; `src/config.c` decides which windows get them
 (picom 12 window rules, last match wins):
 
 - GTK windows with client-side decorations (`_GTK_FRAME_EXTENTS`) draw
@@ -107,11 +106,12 @@ The user picks effects; `src/config.vala` decides which windows get them
 
 | File | |
 | --- | --- |
-| `src/main.vala` | the command |
-| `src/settings.vala` | `settings.ini` |
-| `src/config.vala` | settings → `picom.conf` |
-| `src/picom.vala` | start, reload (SIGUSR1), stop, take over, autostart |
-| `src/window.vala` | the settings window |
+| `src/koi-compositor.h` | the declarations the files share (`Settings`, `AppRule`, ...) |
+| `src/main.c` | the command |
+| `src/settings.c` | `settings.ini` |
+| `src/config.c` | settings → `picom.conf` |
+| `src/picom.c` | start, reload (SIGUSR1), stop, take over, autostart |
+| `src/window.c` | the settings window |
 
 ## Testing in Xephyr
 

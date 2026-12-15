@@ -1,4 +1,0 @@
-namespace KoiCompositor {
-/* Where koi-compositor is installed (for the autostart entry). */
-const string BINDIR = "@BINDIR@";
-}
