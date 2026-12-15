@@ -25,5 +25,9 @@ executable('koi-compositor',
   ],
   install: true)
 
-install_data('data/org.koi.Compositor.desktop',
+# The full path in Exec: GLib hides entries whose program isn't in PATH,
+# and a session's PATH often lacks ~/.local/bin.
+configure_file(input: 'data/org.koi.Compositor.desktop.in',
+  output: 'org.koi.Compositor.desktop',
+  configuration: {'BINDIR': get_option('prefix') / get_option('bindir')},
   install_dir: get_option('datadir') / 'applications')
